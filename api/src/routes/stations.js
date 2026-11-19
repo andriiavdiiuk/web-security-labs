@@ -2,6 +2,8 @@ import {Router} from "express";
 import {Station, Measurement} from "../models/index.js";
 import {requireAuth, requireRole} from "../auth/requireAuth.js";
 import {stationScope} from "../auth/stationScope.js";
+import {GetReportsQuerySchema, GetStationsQuerySchema, PutStationsNoteSchema} from "../validation/schemas.js";
+import {requireCsrf} from "../security/requireCsrf.js";
 
 export const stations = Router();
 
@@ -41,18 +43,22 @@ stations.get("/", async (req, res) => {
 // GET /api/stations/search?city=...&name=... — пошук станцій.
 // Параметри запиту підставляються у фільтр так, як надійшли.
 stations.get("/search", async (req, res) => {
+    const parsed = GetStationsQuerySchema.safeParse(req.query);
+
+    if (!parsed.success) {
+        return res.status(400).json({error: "invalid_query"});
+    }
+
     const filter = {};
 
-    if (req.query.city) filter.city = req.query.city;
-    if (req.query.name) filter.name = req.query.name;
+    if (parsed.data.city) filter.city = parsed.data.city;
+    if (parsed.data.name) filter.name = parsed.data.name;
 
-    const found = await Station.find(
-        allowedStationQuery(req.stationScope, filter)
-    )
+    const found = await Station.find(allowedStationQuery(req.stationScope, filter))
         .select(safeStationProjection())
         .lean();
 
-    res.json({query: req.query, stations: found});
+    res.json({query:req.query, stations: found});
 });
 
 // GET /api/stations/:id — одна станція
@@ -95,10 +101,10 @@ stations.get("/:id/measurements", async (req, res) => {
 });
 
 // PATCH /api/stations/:id/threshold  { pm25AlertThreshold } — зміна порогу тривоги PM2.5
-stations.patch("/:id/threshold", requireRole("admin"), async (req, res) => {
+stations.patch("/:id/threshold", requireCsrf, requireRole("admin"), async (req, res) => {
     const {pm25AlertThreshold} = req.body || {};
 
-if (
+    if (
         typeof pm25AlertThreshold !== "number" ||
         !Number.isInteger(pm25AlertThreshold) ||
         pm25AlertThreshold < 1 ||
@@ -121,8 +127,13 @@ if (
 
 // PUT /api/stations/:id/note  { note } — текстова примітка оператора до станції.
 // Значення зберігається так, як надійшло.
-stations.put("/:id/note", requireRole("admin", "operator"), async (req, res) => {
-    const note = req.body?.note;
+stations.put("/:id/note", requireCsrf, requireRole("admin", "operator"), async (req, res) => {
+    const parsed = PutStationsNoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({error: "invalid_note"});
+    }
+
+    const note = parsed.data.note;
 
     if (typeof note !== "string" || note.length > 2000) {
         return res.sendStatus(400);

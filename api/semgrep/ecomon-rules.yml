@@ -1,0 +1,30 @@
+rules:
+- id: ecomon-sql-template-literal
+  languages: [javascript]
+  severity: ERROR
+  message: "Значення підставляється в текст SQL-запиту. Використовуйте параметризований запит."
+  metadata: { cwe: "CWE-89", owasp: "A05:2025" }
+  patterns:
+    - pattern-either:
+        - pattern-inside: '$DB.prepare(`...${...}...`)'
+        - pattern-inside: |
+            $SQL = `...${...}...`;
+            ...
+            $DB.prepare($SQL)
+    - pattern-not-regex: '(?is)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+\$\{[^}]+\}'
+    - pattern-not-regex: '(?is)SELECT\s+.*?FROM\s+\$\{[^}]+\}'
+    - pattern-not-regex: '(?is)UPDATE\s+\$\{[^}]+\}'
+    - pattern-not-regex: '(?is)INSERT\s+.*?INTO\s+\$\{[^}]+\}'
+    - pattern-not-regex: '(?is)DELETE\s+.*?FROM\s+\$\{[^}]+\}'
+
+
+- id: ecomon-dangerously-set-inner-html
+  languages: [typescript]
+  severity: WARNING
+  message: "dangerouslySetInnerHTML вимикає автоекранування React. Значення має пройти санітизацію або виводитися як текст."
+  metadata: { cwe: "CWE-79", owasp: "A05:2025" }
+  patterns:
+    - pattern: |
+        <$EL dangerouslySetInnerHTML={{ __html: $X }} />
+    - pattern-not: |
+        <$EL dangerouslySetInnerHTML={{ __html: sanitizeNote(...) }} />

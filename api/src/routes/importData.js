@@ -1,9 +1,11 @@
-import { Router } from "express";
-import { Measurement, Station } from "../models/index.js";
+import {Router} from "express";
+import {Measurement, Station} from "../models/index.js";
 import {requireAuth, requireRole} from "../auth/requireAuth.js";
 import {stationScope} from "../auth/stationScope.js";
 import {config} from "../config.js";
-import { BlockList, isIP } from "node:net";
+import {BlockList, isIP} from "node:net";
+import {ImportReadingSchema} from "../validation/schemas.js";
+import {requireCsrf} from "../security/requireCsrf.js";
 
 const blockedIPs = new BlockList();
 
@@ -28,20 +30,20 @@ export async function validateImportUrl(sourceUrl) {
 
     try {
         if (typeof sourceUrl !== "string") {
-            return { reason: "invalid_url" };
+            return {reason: "invalid_url"};
         }
 
         url = new URL(sourceUrl);
     } catch {
-        return { reason: "invalid_url" };
+        return {reason: "invalid_url"};
     }
 
     if (url.username || url.password) {
-        return { reason: "invalid_url" };
+        return {reason: "invalid_url"};
     }
 
     if (!["http:", "https:"].includes(url.protocol)) {
-        return { reason: "bad_scheme" };
+        return {reason: "bad_scheme"};
     }
 
     const hostname = url.hostname.toLowerCase();
@@ -51,21 +53,21 @@ export async function validateImportUrl(sourceUrl) {
 
     // Explicitly trusted sources are checked first.
     if (config.importAllowedSources?.includes(hostPort)) {
-        return { url };
+        return {url};
     }
 
     if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal")) {
-        return { reason: "blocked_host" };
+        return {reason: "blocked_host"};
     }
 
     const address = hostname.replace(/^\[|]$/g, "");
 
     if (isIP(address)) {
         if (isBlockedIP(address)) {
-            return { reason: "blocked_host" };
+            return {reason: "blocked_host"};
         }
 
-        return { url };
+        return {url};
     }
 
     try {
@@ -76,15 +78,15 @@ export async function validateImportUrl(sourceUrl) {
 
         if (
             !addresses.length ||
-            addresses.some(({ address }) => isBlockedIP(address))
+            addresses.some(({address}) => isBlockedIP(address))
         ) {
-            return { reason: "blocked_host" };
+            return {reason: "blocked_host"};
         }
     } catch {
-        return { reason: "blocked_host" };
+        return {reason: "blocked_host"};
     }
 
-    return { url };
+    return {url};
 }
 
 export const importData = Router();
@@ -93,8 +95,8 @@ importData.use(stationScope);
 // POST /api/stations/:id/import  { sourceUrl }
 // Імпорт показників станції із зовнішнього джерела екоданих за вказаною URL.
 // Джерело повертає JSON-масив [{ pm25, pm10, no2, ts }, ...].
-importData.post("/:id/import",requireRole("admin","operator"), async (req, res) => {
-    const { sourceUrl } = req.body || {};
+importData.post("/:id/import", requireCsrf, requireRole("admin", "operator"), async (req, res) => {
+    const {sourceUrl} = req.body || {};
 
     const station = await Station.findOne({
         stationId: req.params.id,
@@ -102,7 +104,7 @@ importData.post("/:id/import",requireRole("admin","operator"), async (req, res) 
     });
 
     if (!station) {
-        return res.status(404).json({ error: "unknown_station" });
+        return res.status(404).json({error: "unknown_station"});
     }
 
     const validation = await validateImportUrl(sourceUrl);
@@ -154,14 +156,20 @@ importData.post("/:id/import",requireRole("admin","operator"), async (req, res) 
         }
 
         let imported = 0;
+        let skipped = 0;
 
         for (const row of rows) {
+            const parsed = ImportReadingSchema.safeParse(row);
+
+            if (!parsed.success) {
+                skipped++;
+                continue;
+            }
+
             await Measurement.create({
                 stationId: req.params.id,
-                pm25: row.pm25,
-                pm10: row.pm10,
-                no2: row.no2,
-                ts: row.ts ? new Date(row.ts) : new Date(),
+                ...parsed.data,
+                ts: parsed.data.ts,
             });
 
             imported++;
@@ -170,6 +178,7 @@ importData.post("/:id/import",requireRole("admin","operator"), async (req, res) 
         return res.json({
             ok: true,
             imported,
+            skipped,
             upstreamStatus: upstream.status,
         });
 

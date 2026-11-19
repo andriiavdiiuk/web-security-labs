@@ -36,6 +36,12 @@ if (!mfaKey) {
     console.warn('WARNING: Using temporary MFA encoded key');
     mfaKey = crypto.randomBytes(32).toString('base64');
 }
+
+const csrfSecret = process.env.CSRF_SECRET;
+if (!csrfSecret || csrfSecret.length < 32) {
+    throw new Error('CSRF Secret is required');
+}
+
 export const config = {
     port: Number(process.env.PORT) || 3000,
 
@@ -97,5 +103,6 @@ export const config = {
         windowsMs: 15 * 60 * 1000,
         limit: 5
     },
-    mfaEncodedKey: mfaKey
+    mfaEncodedKey: mfaKey,
+    csrfSecert: csrfSecret,
 };

@@ -8,6 +8,8 @@ import {loginLimiter, mfaLimiter} from "../lib/rateLimiter.js";
 import {config} from "../config.js";
 import {generateSecret, generateURI, verify} from "otplib";
 import {decryptTotpSecret, encryptTotpSecret, issueMfaToken} from "../auth/mfa.js";
+import {GetStationsQuerySchema, UserLoginSchema} from "../validation/schemas.js";
+import {generateCsrfToken} from "../security/csrf.js";
 
 export const auth = Router();
 
@@ -48,7 +50,13 @@ function clearSessionCookies(res) {
 
 // POST /auth/login  { username, password }
 auth.post("/login", loginLimiter, async (req, res) => {
-    const {username, password} = req.body || {};
+    const parsed = UserLoginSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+        return res.status(400).json({error: "invalid_request"});
+    }
+
+    const {username, password} = parsed.data
 
     const user = await User.findOne({username});
 
@@ -238,7 +246,7 @@ auth.post("/mfa/enable", requireAuth, mfaLimiter, async (req, res) => {
 );
 
 auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
-    const { mfaToken, code } = req.body || {};
+    const {mfaToken, code} = req.body || {};
 
     if (typeof mfaToken !== "string" || typeof code !== "string" || !/^\d{6}$/.test(code)) {
         return res.sendStatus(401);
@@ -269,7 +277,7 @@ auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
             {
                 _id: user._id,
                 mfaEnabled: true,
-                totpLastStep: { $lt: result.timeStep },
+                totpLastStep: {$lt: result.timeStep},
             },
             {
                 $set: {
@@ -297,4 +305,10 @@ auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
     } catch {
         return res.sendStatus(401);
     }
+});
+
+auth.get("/csrf", requireAuth, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const csrfToken = generateCsrfToken(req.dbUser.username);
+    return res.json({csrfToken});
 });
