@@ -4,3 +4,5 @@ data/.mongo-*
 *.log
 .env
 .DS_Store
+logs
+certs
