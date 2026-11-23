@@ -1,6 +1,6 @@
 import process from 'node:process';
 
-const BASE = 'http://127.0.0.1:3000';
+const BASE = process.env.BASE_URL || 'http://127.0.0.1:3000';
 
 const parsedBase = new URL(BASE);
 if (!['localhost', '127.0.0.1', '[::1]'].includes(parsedBase.hostname) || !['http:', 'https:'].includes(parsedBase.protocol)) {

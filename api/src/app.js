@@ -13,12 +13,48 @@ import {
     notFoundHandler,
     payloadTooLargeHandler
 } from "./security/exceptionHandlers.js";
+import {config} from "./config.js";
+import {randomUUID} from "node:crypto";
+import {audit_api} from "./security/audit.js";
 
 export function createApp() {
     const app = express();
+    app.disable('x-powered-by');
+
+    app.use(async (req, res, next) => {
+        if (!config.allowedMethods.includes(req.method.toUpperCase())) {
+            return res.status(405)
+                .set('Allow', config.allowedMethods.join(', '))
+                .set('Cache-Control', 'no-store')
+                .json({error: 'Method Not Allowed'});
+        }
+
+        const id = randomUUID();
+
+        req.id = id;
+
+        res.set({
+            'X-Request-Id': id,
+            'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+            'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer'
+        });
+
+        if (req.secure) {
+            res.set(
+                'Strict-Transport-Security',
+                'max-age=31536000; includeSubDomains'
+            );
+        }
+
+        next();
+    });
+
     app.set("query parser", "extended");
     app.use(requireJson);
-    app.use(express.json({ limit: '16kb' }));
+    app.use(express.json({limit: '16kb'}));
     app.use(cookieParser());
     app.use(csrfOrigin);
 

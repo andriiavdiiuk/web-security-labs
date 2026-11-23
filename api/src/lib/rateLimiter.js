@@ -1,5 +1,22 @@
 import {rateLimit, ipKeyGenerator} from "express-rate-limit";
 import {config} from "../config.js";
+import {audit_api, sanitizeAuditValue} from "../security/audit.js";
+
+function rateLimitHandler(station, limit) {
+    return (req, res) => {
+        void audit_api({
+            event: `excess_rate_limit_exceeded:${sanitizeAuditValue(req.body?.username || station)},${limit}`,
+            level: "WARN",
+            description: "Request rate limit exceeded",
+            status: 429,
+            request: req,
+        });
+
+        res.status(429).json({
+            error: "too_many_attempts",
+        });
+    };
+}
 
 export const loginLimiter = rateLimit({
     windowMs: config.loginRateLimits.windowMs,
@@ -19,9 +36,7 @@ export const loginLimiter = rateLimit({
         return `${ip}:${username}`;
     },
 
-    handler: (req, res) => {
-        res.status(429).json({error: "too_many_attempts"});
-    },
+    handler: rateLimitHandler("login", config.loginRateLimits.limit)
 });
 
 export const telemetryLimiter = rateLimit({
@@ -33,9 +48,7 @@ export const telemetryLimiter = rateLimit({
 
     keyGenerator: (req) => String(req.params.id),
 
-    handler: (req, res) => {
-        res.status(429).json({error: "too_many_readings"});
-    },
+    handler: rateLimitHandler("telemtetry", config.telemetryRateLimits.limit)
 });
 
 export const mfaLimiter = rateLimit({
@@ -45,7 +58,5 @@ export const mfaLimiter = rateLimit({
     legacyHeaders: false,
     skipSuccessfulRequests: true,
 
-    handler: (req, res) => {
-        res.status(429).json({error: "too_many_attempts"});
-    },
+    handler: rateLimitHandler("mfa", config.mfaRateLmits.limit)
 });

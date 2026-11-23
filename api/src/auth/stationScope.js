@@ -1,4 +1,6 @@
-export function stationScope(req, res, next) {
+import {audit_api} from "../security/audit.js";
+
+export async function stationScope(req, res, next) {
     const user = req.dbUser;
 
     switch (user.role) {
@@ -13,13 +15,29 @@ export function stationScope(req, res, next) {
             break;
 
         case "viewer":
-            req.stationScope = user.city
-                ? { city: user.city }
-                : { stationId: "__DENIED__" };
+            if (!user.city) {
+                await audit_api({
+                    event: `authz_fail:${user.username},station`,
+                    level: "WARN",
+                    description: "Viewer has no assigned city",
+                    status: 403,
+                    request: req,
+                });
+
+                return res.status(403).json({error: "forbidden"});
+            }
+            req.stationScope = {city: user.city};
             break;
 
         default:
-            return res.status(403).json({ error: "forbidden" });
+            await audit_api({
+                event: `authz_fail:${user.username},station`,
+                level: "WARN",
+                description: "Access to forbidden stattion",
+                status: 403,
+                request: req,
+            });
+            return res.status(403).json({error: "forbidden"});
     }
 
     return next();

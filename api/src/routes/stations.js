@@ -4,6 +4,7 @@ import {requireAuth, requireRole} from "../auth/requireAuth.js";
 import {stationScope} from "../auth/stationScope.js";
 import {GetReportsQuerySchema, GetStationsQuerySchema, PutStationsNoteSchema} from "../validation/schemas.js";
 import {requireCsrf} from "../security/requireCsrf.js";
+import {audit_api, auditValidationFail, sanitizeAuditValue} from "../security/audit.js";
 
 export const stations = Router();
 
@@ -27,6 +28,24 @@ function safeStationProjection() {
     return stationFields.join(" ");
 }
 
+async function handleStationNotFound(req, res) {
+    const exists = await Station.exists({
+        stationId: req.params.id,
+    });
+
+    if (exists) {
+        await audit_api({
+            event: `authz_fail:${req.dbUser.username},${sanitizeAuditValue(req.params.id)}`,
+            level: "WARN",
+            description: "Access to station outside permitted scope",
+            status: 404,
+            request: req,
+        });
+    }
+
+    return res.status(404).json({error: "not_found"});
+}
+
 // Усі маршрути станцій потребують автентифікації.
 stations.use(requireAuth);
 stations.use(requireRole());
@@ -46,6 +65,14 @@ stations.get("/search", async (req, res) => {
     const parsed = GetStationsQuerySchema.safeParse(req.query);
 
     if (!parsed.success) {
+        await auditValidationFail({
+            fields: parsed.error.issues.map(
+                issue => issue.path.join(".") || "request"
+            ),
+            subject: req.dbUser.username,
+            description: "Station search query validation failed",
+            request: req,
+        });
         return res.status(400).json({error: "invalid_query"});
     }
 
@@ -58,21 +85,21 @@ stations.get("/search", async (req, res) => {
         .select(safeStationProjection())
         .lean();
 
-    res.json({query:req.query, stations: found});
+    res.json({query: req.query, stations: found});
 });
 
 // GET /api/stations/:id — одна станція
 stations.get("/:id", async (req, res) => {
     const station = await Station.findOne(
         allowedStationQuery(req.stationScope, {
-            stationId: req.params.id,
+            stationId: sanitizeAuditValue(req.params.id),
         })
     )
         .select(safeStationProjection())
         .lean();
 
     if (!station) {
-        return res.status(404).json({error: "not_found"});
+        return handleStationNotFound(req, res);
     }
 
     res.json({station});
@@ -82,12 +109,12 @@ stations.get("/:id", async (req, res) => {
 stations.get("/:id/measurements", async (req, res) => {
     const station = await Station.findOne(
         allowedStationQuery(req.stationScope, {
-            stationId: req.params.id,
+            stationId: sanitizeAuditValue(req.params.id),
         })
     ).select("stationId").lean();
 
     if (!station) {
-        return res.status(404).json({error: "not_found"});
+        return handleStationNotFound(req, res);
     }
 
     const data = await Measurement.find({
@@ -110,6 +137,13 @@ stations.patch("/:id/threshold", requireCsrf, requireRole("admin"), async (req, 
         pm25AlertThreshold < 1 ||
         pm25AlertThreshold > 500
     ) {
+        await audit_api({
+            event: `input_validation_fail:pm25AlertThreshold,${sanitizeAuditValue(req.params.id)}`,
+            level: "INFO",
+            description: "Station threshold validation failed",
+            status: 400,
+            request: req,
+        });
         return res.sendStatus(400);
     }
 
@@ -119,9 +153,16 @@ stations.patch("/:id/threshold", requireCsrf, requireRole("admin"), async (req, 
     );
 
     if (!r.matchedCount) {
-        return res.status(404).json({error: "not_found"});
+        return handleStationNotFound(req, res);
     }
 
+    await audit_api({
+        event: `authz_admin:${req.dbUser.username}, threshold`,
+        level: "INFO",
+        description: "Admin modified thresholds",
+        status: 200,
+        request: req,
+    });
     res.json({ok: true, matched: r.matchedCount});
 });
 
@@ -130,12 +171,28 @@ stations.patch("/:id/threshold", requireCsrf, requireRole("admin"), async (req, 
 stations.put("/:id/note", requireCsrf, requireRole("admin", "operator"), async (req, res) => {
     const parsed = PutStationsNoteSchema.safeParse(req.body);
     if (!parsed.success) {
+        await auditValidationFail({
+            fields: parsed.error.issues.map(
+                issue => sanitizeAuditValue(issue.path.join(".")) || ""
+            ),
+            subject: req.params.id,
+            description: "Station note validation failed",
+            request: req,
+        });
         return res.status(400).json({error: "invalid_note"});
     }
 
     const note = parsed.data.note;
 
     if (typeof note !== "string" || note.length > 2000) {
+        await auditValidationFail({
+            fields: parsed.error.issues.map(
+                issue =>sanitizeAuditValue(issue.path.join(".")) || ""
+            ),
+            subject: req.params.id,
+            description: "Station note validation failed",
+            request: req,
+        });
         return res.sendStatus(400);
     }
     const r = await Station.updateOne(
@@ -149,7 +206,7 @@ stations.put("/:id/note", requireCsrf, requireRole("admin", "operator"), async (
     );
 
     if (!r.matchedCount) {
-        return res.status(404).json({error: "not_found"});
+        return handleStationNotFound(req, res);
     }
 
     res.json({ok: true});

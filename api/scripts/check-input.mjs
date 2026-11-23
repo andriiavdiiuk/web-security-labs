@@ -2,7 +2,7 @@ import process from "node:process";
 import fs from "node:fs/promises"
 import {sha256} from "../src/lib/hash.js";
 
-const BASE_URL = "http://localhost:3000";
+const BASE_URL = process.env.IS_HTTPS === "true" ? "https://localhost:3443" : "http://localhost:3000";
 const DASHBOARD_URL = "http://localhost:3001";
 const DB_PROVIDER = process.env.DB_DRIVER.toLowerCase();
 

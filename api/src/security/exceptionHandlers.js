@@ -1,4 +1,5 @@
 import {randomUUID} from "node:crypto";
+import audit, {audit_api} from "./audit.js";
 
 export function notFoundHandler(req, res) {
     return res.status(404).json({
@@ -26,16 +27,13 @@ export function badRequestHandler(err, req, res, next) {
     next(err);
 }
 
-export function globalExceptionHandler(err, req, res, next) {
+export async function globalExceptionHandler(err, req, res, next) {
     const id = randomUUID();
 
-    console.error(JSON.stringify({
-        id,
-        method: req.method,
-        path: req.path,
-        message: err.message,
-        stack: err.stack
-    }));
-
+   await audit({
+        event: "sys_error",
+        level: "ERROR",
+        description: "Unhandled API exception",
+    });
     return res.status(500).json({error: 'internal_error', id});
 }

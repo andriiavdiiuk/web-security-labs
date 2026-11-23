@@ -76,7 +76,6 @@ reports.get("/search", (req, res) => {
         res.json({count: rows.length, rows});
     } catch (e) {
         // Текст помилки SQLite повертається клієнту разом із запитом.
-        console.log(`SQLite error: ${e.message}`);
         res.status(500).json({error: "query_failed"});
     }
 });

@@ -6,6 +6,7 @@ import {config} from "../config.js";
 import {BlockList, isIP} from "node:net";
 import {ImportReadingSchema} from "../validation/schemas.js";
 import {requireCsrf} from "../security/requireCsrf.js";
+import {audit_api, auditValidationFail} from "../security/audit.js";
 
 const blockedIPs = new BlockList();
 
@@ -110,6 +111,22 @@ importData.post("/:id/import", requireCsrf, requireRole("admin", "operator"), as
     const validation = await validateImportUrl(sourceUrl);
 
     if (validation.reason) {
+        if (validation.reason === "blocked_host") {
+            await audit_api({
+                event: `malicious_ssrf:${req.dbUser.username},${validation.node}`,
+                level: "WARN",
+                description: "Import from blocked network address rejected",
+                status: 400,
+                request: req,
+            });
+        } else {
+            await auditValidationFail({
+                fields: ["sourceUrl"],
+                subject: req.params.id,
+                description: "Import URL validation failed",
+                request: req,
+            });
+        }
         return res.status(400).json({
             error: validation.reason,
         });
@@ -149,6 +166,12 @@ importData.post("/:id/import", requireCsrf, requireRole("admin", "operator"), as
         }
 
         if (rows.length > config.maxImportRows) {
+            await auditValidationFail({
+                fields: ["rows"],
+                subject: req.params.id,
+                description: "Import row count validation failed",
+                request: req,
+            });
             return res.status(400).json({
                 error: "too_many_rows",
                 maxRows: config.maxImportRows,

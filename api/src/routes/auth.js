@@ -7,9 +7,10 @@ import argon2 from "argon2";
 import {loginLimiter, mfaLimiter} from "../lib/rateLimiter.js";
 import {config} from "../config.js";
 import {generateSecret, generateURI, verify} from "otplib";
-import {decryptTotpSecret, encryptTotpSecret, issueMfaToken} from "../auth/mfa.js";
+import {decryptTotpSecret, encryptTotpSecret, issueMfaToken, verifyMfaToken} from "../auth/mfa.js";
 import {GetStationsQuerySchema, UserLoginSchema} from "../validation/schemas.js";
 import {generateCsrfToken} from "../security/csrf.js";
+import {audit_api, auditValidationFail, sanitizeAuditValue} from "../security/audit.js";
 
 export const auth = Router();
 
@@ -53,6 +54,15 @@ auth.post("/login", loginLimiter, async (req, res) => {
     const parsed = UserLoginSchema.safeParse(req.body);
 
     if (!parsed.success) {
+        await audit_api({
+            event: `input_validation_fail:${Object.keys(req.body || {}).filter(k =>
+                ["username", "password"].includes(k)
+            ).join(",") || "request"},unknown`,
+            level: "WARN",
+            description: "Login input validation failed",
+            status: 400,
+            request: req,
+        });
         return res.status(400).json({error: "invalid_request"});
     }
 
@@ -61,6 +71,13 @@ auth.post("/login", loginLimiter, async (req, res) => {
     const user = await User.findOne({username});
 
     if (!user) {
+        await audit_api({
+            event: `authn_login_fail:${username}`,
+            level: "WARN",
+            description: "User authentication failed",
+            status: 401,
+            request: req,
+        })
         return res.status(401).json({error: "invalid_credentials"});
     }
 
@@ -69,6 +86,13 @@ auth.post("/login", loginLimiter, async (req, res) => {
     const now = new Date();
 
     if (user.lockedUntil && user.lockedUntil > now) {
+        await audit_api({
+            event: `authn_login_lock:${username}, account already blocked`,
+            level: "WARN",
+            description: "User authentication failed",
+            status: 401,
+            request: req,
+        })
         return res.status(401).json({error: "invalid_credentials"});
     }
 
@@ -77,8 +101,22 @@ auth.post("/login", loginLimiter, async (req, res) => {
 
         if (user.failedLogins >= 10) {
             user.lockedUntil = new Date(Date.now() + config.loginRateLimits.lockUserMs);
+            await audit_api({
+                event: `authn_login_lock:${username}, too many failed attempts`,
+                level: "WARN",
+                description: "User authentication failed",
+                status: 401,
+                request: req,
+            })
+        } else {
+            await audit_api({
+                event: `authn_login_fail:${username}`,
+                level: "WARN",
+                description: "User authentication failed",
+                status: 401,
+                request: req,
+            })
         }
-
         await user.save();
         return res.status(401).json({error: "invalid_credentials"});
     }
@@ -97,7 +135,13 @@ auth.post("/login", loginLimiter, async (req, res) => {
     const refreshToken = await issueRefreshToken(user.username);
 
     setSessionCookies(res, accessToken, refreshToken);
-
+    await audit_api({
+        event: `authn_login_success:${user.username}`,
+        level: "INFO",
+        description: "Successful user authentication",
+        status: 200,
+        request: req,
+    })
     return res.json({
         accessToken,
         refreshToken,
@@ -125,7 +169,7 @@ auth.post("/logout", async (req, res) => {
 
 auth.post("/refresh", async (req, res) => {
     try {
-        const result = await rotateRefreshToken(req.cookies?.refreshToken);
+        const result = await rotateRefreshToken(req, req.cookies?.refreshToken);
 
         if (!result.ok) {
             clearSessionCookies(res);
@@ -194,16 +238,46 @@ auth.post("/mfa/setup", requireAuth, async (req, res) => {
     return res.json({otpauthUri});
 });
 
+async function logMfaValidation(req) {
+    const body = req.body || {};
+
+    const fields = [
+        ...(typeof body.mfaToken !== "string" ? ["mfaToken"] : []),
+        ...(typeof body.code !== "string" || !/^\d{6}$/.test(body.code)
+            ? ["code"]
+            : []),
+    ].map(field => sanitizeAuditValue(field));
+
+    await auditValidationFail({
+        fields,
+        subject: "",
+        description: "MFA input validation failed",
+        request: req,
+    });
+}
+
+async function logMfaFailure(req, username = "") {
+    await audit_api({
+        event: `authn_login_fail:${username}`,
+        level: "WARN",
+        description: "User MFA authentication failed",
+        status: 401,
+        request: req,
+    });
+}
+
 auth.post("/mfa/enable", requireAuth, mfaLimiter, async (req, res) => {
         const {code} = req.body || {};
 
         if (typeof code !== "string" || !/^\d{6}$/.test(code)) {
-            return res.sendStatus(401);
+            await logMfaValidation(req, req.body || {});
+            return res.status(400).json({error: "invalid_request"});
         }
 
         const user = await User.findById(req.dbUser._id);
 
         if (!user || user.mfaEnabled || !user.totpSecret) {
+            await logMfaFailure(req);
             return res.sendStatus(401);
         }
 
@@ -216,6 +290,8 @@ auth.post("/mfa/enable", requireAuth, mfaLimiter, async (req, res) => {
         });
 
         if (!result.valid) {
+            await logMfaFailure(req, user.username);
+
             return res.sendStatus(401);
         }
 
@@ -238,9 +314,16 @@ auth.post("/mfa/enable", requireAuth, mfaLimiter, async (req, res) => {
         );
 
         if (!updated.matchedCount) {
+            await logMfaFailure(req, user.username);
             return res.sendStatus(401);
         }
-
+        await audit_api({
+            event: `authn_login_success:${user.username}`,
+            level: "INFO",
+            description: "Successful user MFA authentication",
+            status: 200,
+            request: req,
+        });
         return res.json({ok: true, mfaEnabled: true});
     }
 );
@@ -249,7 +332,8 @@ auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
     const {mfaToken, code} = req.body || {};
 
     if (typeof mfaToken !== "string" || typeof code !== "string" || !/^\d{6}$/.test(code)) {
-        return res.sendStatus(401);
+        await logMfaValidation(req, req.body || {});
+        return res.status(400).json({error: "invalid_request"});
     }
 
     try {
@@ -258,6 +342,7 @@ auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
         const user = await User.findById(claims.sub);
 
         if (!user || !user.mfaEnabled || !user.totpSecret) {
+            await logMfaFailure(req);
             return res.sendStatus(401);
         }
 
@@ -270,6 +355,8 @@ auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
         });
 
         if (!result.valid) {
+            await logMfaFailure(req, user.username);
+
             return res.sendStatus(401);
         }
 
@@ -287,6 +374,7 @@ auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
         );
 
         if (!updated.matchedCount) {
+            await logMfaFailure(req, user.username);
             return res.sendStatus(401);
         }
 
@@ -295,6 +383,13 @@ auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
 
         setSessionCookies(res, accessToken, refreshToken);
 
+        await audit_api({
+            event: `authn_login_success:${user.username}`,
+            level: "INFO",
+            description: "Successful user MFA authentication",
+            status: 200,
+            request: req,
+        });
         return res.json({
             accessToken,
             refreshToken,
@@ -303,6 +398,7 @@ auth.post("/mfa/verify", mfaLimiter, async (req, res) => {
         });
 
     } catch {
+        await logMfaFailure(req);
         return res.sendStatus(401);
     }
 });
